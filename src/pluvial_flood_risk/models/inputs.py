@@ -6,7 +6,9 @@ the paper.
 """
 
 from __future__ import annotations
+
 from typing import Literal
+
 from geojson_pydantic import Feature, FeatureCollection
 from geojson_pydantic.geometries import GeometryCollection, MultiPolygon, Polygon
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -131,6 +133,8 @@ class VulnerabilityParams(BaseModel):
             "data available only per statistical unit."
         ),
     )
+
+
 # ---------------------------------------------------------------------------
 # Hazard (Steps 3 / 4)
 # ---------------------------------------------------------------------------
