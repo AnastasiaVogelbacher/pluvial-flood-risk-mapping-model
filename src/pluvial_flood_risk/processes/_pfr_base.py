@@ -121,6 +121,30 @@ def apply_optional_smoothing(
     return smooth_risk_values(risk_df, smoothing_gdf, input.smoothing_parameters)
 
 
+def _crs_member(crs: object) -> dict | None:
+    """Return a GeoJSON ``crs`` member for *crs*, or ``None`` for WGS84.
+
+    GeoJSON (RFC 7946) has no CRS member and assumes WGS84.  Outputs in a
+    projected ``target_crs`` carry this (pre-RFC 7946) member so that readers
+    and :meth:`PfRiskResult._fc_to_fgb` know the actual CRS.  WGS84 outputs get
+    no member and stay unchanged.
+    """
+    if crs is None:
+        return None
+    proj_crs = ProjCRS.from_user_input(crs)
+    if proj_crs.equals(ProjCRS.from_user_input("OGC:CRS84"), ignore_axis_order=True):
+        return None
+    epsg = proj_crs.to_epsg()
+    name = f"urn:ogc:def:crs:EPSG::{epsg}" if epsg else proj_crs.to_string()
+    return {"type": "name", "properties": {"name": name}}
+
+
+def _with_crs(fc: dict, crs: object) -> dict:
+    """Add the ``crs`` member for *crs* to the FeatureCollection *fc* (see above)."""
+    member = _crs_member(crs)
+    return {**fc, "crs": member} if member else fc
+
+
 def finalize_risk_outputs(
     risk_df: pd.DataFrame,
     buildings_features: list[dict] | None,
@@ -186,7 +210,10 @@ def finalize_risk_outputs(
             )
 
     risk_buildings = (
-        {"type": "FeatureCollection", "features": enriched_features}
+        _with_crs(
+            {"type": "FeatureCollection", "features": enriched_features},
+            source_buildings_gdf.crs if source_buildings_gdf is not None else None,
+        )
         if want_risk_buildings else None
     )
 
@@ -200,7 +227,9 @@ def finalize_risk_outputs(
             str(source_buildings_gdf.crs) if source_buildings_gdf.crs else "EPSG:4326"
         )
         output_crs = input.target_crs or source_crs
-        voronoi_diagram_fc = json.loads(thiessen_gdf.to_crs(output_crs).to_json())
+        voronoi_diagram_fc = _with_crs(
+            json.loads(thiessen_gdf.to_crs(output_crs).to_json()), output_crs
+        )
         round_feature_properties(voronoi_diagram_fc, output_columns, decimal_prec)
 
     healpix_fc = None
@@ -616,8 +645,13 @@ class PfRiskResult(BaseProcessResult):
 
     @staticmethod
     def _fc_to_fgb(fc: dict) -> bytes:
-        """Serialise a GeoJSON FeatureCollection dict to FlatGeobuf bytes."""
-        gdf = gpd.GeoDataFrame.from_features(fc["features"], crs="EPSG:4326")
+        """Serialise a GeoJSON FeatureCollection dict to FlatGeobuf bytes.
+
+        The CRS is taken from the collection's ``crs`` member (set for outputs
+        in a projected ``target_crs``), otherwise WGS84.
+        """
+        crs = ((fc.get("crs") or {}).get("properties") or {}).get("name") or "EPSG:4326"
+        gdf = gpd.GeoDataFrame.from_features(fc["features"], crs=crs)
         buf = io.BytesIO()
         gdf.to_file(buf, driver="FlatGeobuf")
         return buf.getvalue()
